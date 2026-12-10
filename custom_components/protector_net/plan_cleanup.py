@@ -78,14 +78,23 @@ async def _plan_contents(hass, entry_id: str, plan: dict) -> Any:
 
 async def _referenced_ids(hass, entry_id: str, plans_contents: dict[int, Any]) -> set[int]:
     cfg = hass.data[DOMAIN][entry_id]
-    resp = await api._request_with_reauth(
-        hass, entry_id, "GET", f"{cfg['base_url']}/api/Triggers",
-        params={"PageNumber": 1, "PerPage": 1000}, timeout=15,
-    )
-    data = resp.json()
-    triggers = data.get("Results") if isinstance(data, dict) else data
-    if not isinstance(triggers, list):
-        raise ValueError("Triggers response has no list")
+    triggers: list = []
+    per_page = 100  # servers reject large page sizes (PerPage=1000 -> HTTP 400)
+    for page in range(1, 101):
+        resp = await api._request_with_reauth(
+            hass, entry_id, "GET", f"{cfg['base_url']}/api/Triggers",
+            params={"PageNumber": page, "PerPage": per_page}, timeout=15,
+        )
+        data = resp.json()
+        batch = data.get("Results") if isinstance(data, dict) else data
+        if not isinstance(batch, list):
+            raise ValueError("Triggers response has no list")
+        triggers += batch
+        total = data.get("TotalRecords") if isinstance(data, dict) else None
+        if len(batch) < per_page or (isinstance(total, int) and len(triggers) >= total):
+            break
+    else:
+        raise ValueError("Too many trigger pages; refusing an incomplete list")
     refs = {int(t["ActionPlanId"]) for t in triggers if t.get("ActionPlanId") is not None}
     for contents in plans_contents.values():
         if contents is None:

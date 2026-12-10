@@ -127,7 +127,10 @@ async def read_all(hass, entry_id, endpoint):
 async def options(hass, entry_id):
     groups, zones = await asyncio.gather(
         read_all(hass, entry_id, "UserHolidayGroups"),
-        read_all(hass, entry_id, "UserTimeZones"))
+        # A holiday's groups take *User Holiday* Time Zones — not the regular
+        # User Time Zones (the server rejects those: "No User Holiday TimeZone
+        # Found for id").
+        read_all(hass, entry_id, "UserHolidayTimeZones"))
     def named(rows):
         return sorted([{"Id": int(r["Id"]), "Name": str(r.get("Name") or r["Id"])}
                        for r in rows], key=lambda r: (r["Name"].casefold(), r["Id"]))

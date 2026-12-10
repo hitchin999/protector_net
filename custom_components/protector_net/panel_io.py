@@ -452,6 +452,7 @@ class IOManager:
             await self._async_save()
             self.synced = True
 
+            self.async_purge_entities()
             self._push_new_entities()
             await self._ensure_ws_subscription()
             async_dispatcher_send(self.hass, f"{SIGNAL_IO_UPDATED}_{self.entry_id}")
@@ -511,6 +512,35 @@ class IOManager:
         cancel = self._timers.pop(key, None)
         if cancel:
             cancel()
+
+    @callback
+    def async_purge_entities(self, *, remove_all: bool = False) -> list[str]:
+        """Remove registry entries (and emptied panel devices) for I/O that are
+        no longer selected — or all of them when the feature is off."""
+        ent_reg = er.async_get(self.hass)
+        dev_reg = dr.async_get(self.hass)
+        keep = set() if remove_all else self.selected_keys()
+        removed, devices = [], set()
+        for ent in er.async_entries_for_config_entry(ent_reg, self.entry_id):
+            m = _UNIQUE_RE.search(ent.unique_id or "")
+            if not m or ent.platform != DOMAIN:
+                continue
+            key = io_key(m.group(1), int(m.group(2)))
+            if key in keep:
+                continue
+            if ent.device_id:
+                devices.add(ent.device_id)
+            ent_reg.async_remove(ent.entity_id)
+            self._entity_keys.discard(key)
+            removed.append(ent.entity_id)
+        for dev_id in devices:
+            if not er.async_entries_for_device(ent_reg, dev_id, include_disabled_entities=True):
+                dev = dev_reg.async_get(dev_id)
+                if dev and any(i[1].startswith("panel:") for i in dev.identifiers):
+                    dev_reg.async_update_device(dev_id, remove_config_entry_id=self.entry_id)
+        if removed:
+            _LOGGER.info("[%s] Removed panel I/O entities no longer selected: %s", self.entry_id, removed)
+        return removed
 
     async def _ensure_ws_subscription(self) -> None:
         hub = (self.hass.data.get(DOMAIN, {}).get(self.entry_id) or {}).get("hub")
@@ -1107,6 +1137,11 @@ class IOManager:
                     results.append({"key": key, "success": False, "error": str(e)})
                     continue
                 info["current_mode"] = mode
+                # Keep the cached schedule in step so `allowed` updates now.
+                tz_key = (kind, int(info["ha_tz_id"]))
+                self._tz_cache[tz_key] = {**(self._tz_cache.get(tz_key) or {}),
+                                          "Name": info.get("ha_tz_name"),
+                                          "TimeSpans": _full_week(kind, mode)}
                 any_change = True
                 changed_active |= bool(info.get("active"))
                 results.append({"key": key, "success": True, "changed": True,
@@ -1335,7 +1370,10 @@ async def async_setup_platform_entities(
 ) -> None:
     """Called from binary_sensor.async_setup_entry."""
     mgr = async_get_manager(hass, entry.entry_id)
-    if mgr is None or not mgr.enabled:
+    if mgr is None:
+        return
+    if not mgr.enabled:
+        mgr.async_purge_entities(remove_all=True)  # feature turned off
         return
 
     @callback
