@@ -293,3 +293,30 @@ KEY_OVERRIDE_INTENT = "override_intent"
 # The switch entity has no polling and would otherwise keep serving the
 # attributes it last wrote, so an override applied elsewhere would never show.
 SIGNAL_OVERRIDE_INTENT = f"{DOMAIN}_override_intent_changed"
+
+# ---------------------------------------------------------------------------
+# Panel I/O (Aux inputs / Aux outputs) — added in 0.2.9
+# ---------------------------------------------------------------------------
+# Options keys
+KEY_IO_ENABLED = "io_enabled"          # bool: panel I/O feature on/off
+KEY_IO_SELECTED = "io_selected"        # list[str] of I/O keys the user ticked
+KEY_IO_AUTO_ADD = "io_auto_add"        # bool: auto-add newly enabled, named I/O
+KEY_MANAGED_IO = "managed_io"          # dict: HA-managed I/O schedules (like managed_doors)
+
+# hass.data[DOMAIN][entry_id] key holding the per-entry IOManager.
+KEY_IO_MANAGER = "io_manager"
+
+# Only these Hartmann functions are exposed (the ones Hartmann itself lets
+# you override from its Override Inputs / Override Outputs menus).
+IO_INPUT_USAGES = ("Aux_In",)
+IO_OUTPUT_USAGES = ("Aux_Out",)
+
+# Dispatcher signals (suffix with _{entry_id})
+SIGNAL_IO_UPDATED = f"{DOMAIN}_io_updated"            # discovery/sync changed
+SIGNAL_IO_STATE = f"{DOMAIN}_io_state"                # live state / intent changed
+SIGNAL_IO_FRAME = f"{DOMAIN}_io_frame"                # raw WS frame / notification
+SIGNAL_PANEL_STATE = f"{DOMAIN}_panel_state"          # PANEL_STATUS notification
+SIGNAL_PANELS_ONLINE = f"{DOMAIN}_panels_online"      # PanelsOnline poll result
+
+# Cadence of the I/O + holiday-choices sync.
+IO_SYNC_MINUTES = 15

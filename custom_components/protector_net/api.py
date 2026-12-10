@@ -432,10 +432,15 @@ async def resume_schedule(
 
 async def get_action_plans(
     hass,
-    *args
+    *args,
+    raise_on_error: bool = False,
 ) -> list[dict]:
     """
     Overloaded: config_flow vs runtime.
+
+    Runtime form only: a failed fetch normally returns [], which looks the same
+    as "no plans exist". Callers that create a plan when none is found must pass
+    raise_on_error=True, otherwise every failed lookup creates a duplicate.
     """
     if len(args) == 3:
         base, cookie, part = args
@@ -456,8 +461,13 @@ async def get_action_plans(
     params = {"PartitionId": cfg['partition_id'], "PageNumber": 1, "PerPage": 500}
     try:
         resp = await _request_with_reauth(hass, entry_id, "GET", url, params=params, timeout=10)
-        return resp.json().get("Results", [])
+        data = resp.json()
+        if raise_on_error and not isinstance(data.get("Results"), list):
+            raise ValueError("ActionPlans response has no Results list")
+        return data.get("Results", [])
     except Exception as e:
+        if raise_on_error:
+            raise
         _LOGGER.error("%s: Error fetching action plans: %s", entry_id, e)
         return []
 
@@ -498,10 +508,24 @@ async def find_or_clone_system_plan(
         orig_name = orig_name.replace(marker, "")
     clone_name = f"{orig_name}{marker}"
     # -- END patch --
-    existing = await get_action_plans(hass, entry_id)
-    for p in existing:
-        if p.get('PlanType') == 'System' and p.get('Name') == clone_name and p.get('PartitionId') == plan.get('PartitionId'):
+    existing = await get_action_plans(hass, entry_id, raise_on_error=True)
+    matches = [
+        p for p in existing
+        if p.get('PlanType') == 'System' and p.get('Name') == clone_name
+        and p.get('PartitionId') == plan.get('PartitionId')
+    ]
+    for p in matches:
+        if p.get('Contents') not in (None, '', 'null') or 'Contents' not in p:
             return p.get('Id')
+    if matches:
+        # Half-created copy from an earlier failure: complete it.
+        sid = matches[0].get('Id')
+        await _request_with_reauth(
+            hass, entry_id, "PUT", f"{cfg['base_url']}/api/ActionPlans/{sid}",
+            json={"Id": sid, "Properties": [{"Name": "Contents", "Value": plan.get('Contents', '')}]},
+            timeout=10,
+        )
+        return sid
     # 1) create skeleton
     payload = {
         "PlanType":     "System",
@@ -557,15 +581,23 @@ async def find_or_create_ha_log_plan(hass, entry_id: str) -> int:
     cfg = hass.data[DOMAIN][entry_id]
     marker_name = "HA Door Log"
 
-    # 1) Fetch all existing plans
-    all_plans = await get_action_plans(hass, entry_id)
-    for p in all_plans:
-        if (
-            p["PlanType"] == "System"
-            and p["Name"] == marker_name
-            and p["PartitionId"] == cfg["partition_id"]
-        ):
+    # 1) Fetch all existing plans. Prefer one with contents; an empty one is
+    #    a half-created plan (creation succeeded, contents write failed) — it
+    #    gets completed below instead of a new plan being created.
+    all_plans = await get_action_plans(hass, entry_id, raise_on_error=True)
+    matches = [
+        p for p in all_plans
+        if p.get("PlanType") == "System"
+        and p.get("Name") == marker_name
+        and p.get("PartitionId") == cfg["partition_id"]
+    ]
+    for p in matches:
+        if p.get("Contents") not in (None, "", "null") or "Contents" not in p:
             return p["Id"]
+    if matches:
+        plan_id = matches[0]["Id"]
+        await _put_log_plan_contents(hass, entry_id, plan_id)
+        return plan_id
 
     # 2) Not found → create skeleton
     payload = {
@@ -586,6 +618,13 @@ async def find_or_create_ha_log_plan(hass, entry_id: str) -> int:
     plan_id = resp.json()["Id"]
 
     # 3) Populate its Contents via PUT
+    await _put_log_plan_contents(hass, entry_id, plan_id)
+    return plan_id
+
+
+async def _put_log_plan_contents(hass, entry_id: str, plan_id: int) -> None:
+    """Write the HA Door Log plan's single Log action."""
+    cfg = hass.data[DOMAIN][entry_id]
     content = {
         "InitVar": {},
         "Action": {
@@ -613,8 +652,6 @@ async def find_or_create_ha_log_plan(hass, entry_id: str) -> int:
         json=put_body,
         timeout=10,
     )
-
-    return plan_id
 
 
 # -----------------------

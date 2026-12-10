@@ -9,7 +9,10 @@ from homeassistant.core import callback
 from homeassistant.data_entry_flow import section
 from homeassistant.helpers import config_validation as cv
 
-from .const import DOMAIN, DEFAULT_OVERRIDE_MINUTES, DEFAULT_PIN_DIGITS, KEY_PLAN_IDS, KEY_AUTO_ADD_NEW_DOORS
+from .const import (
+    DOMAIN, DEFAULT_OVERRIDE_MINUTES, DEFAULT_PIN_DIGITS, KEY_PLAN_IDS, KEY_AUTO_ADD_NEW_DOORS,
+    KEY_IO_ENABLED, KEY_IO_SELECTED, KEY_IO_AUTO_ADD, KEY_MANAGED_IO, KEY_IO_MANAGER,
+)
 from . import api
 
 _LOGGER = logging.getLogger(__name__)
@@ -206,6 +209,8 @@ class ProtectorNetConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
             options["entities"] = final_entities
             data["entities"]    = final_entities
+            # Panel I/O (0.2.9): opt-in; named Aux I/O are picked on first sync.
+            options[KEY_IO_ENABLED] = bool(user_input.get(KEY_IO_ENABLED, False))
 
             return self.async_create_entry(
                 title=self.context.get("entry_title", self._base_url),
@@ -218,6 +223,7 @@ class ProtectorNetConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             step_id="entity_selection",
             data_schema=vol.Schema({
                 vol.Required("entities", default=[]): cv.multi_select(ENTITY_CHOICES_OPTIONAL),
+                vol.Optional(KEY_IO_ENABLED, default=False): bool,
             }),
         )
 
@@ -396,7 +402,7 @@ class ProtectorNetOptionsFlow(config_entries.OptionsFlow):
     async def async_step_init(self, user_input=None):
         return self.async_show_menu(
             step_id="init",
-            menu_options=["basic_settings", "door_time_zones"],
+            menu_options=["basic_settings", "door_time_zones", "panel_io", "io_time_zones"],
         )
 
     # ------------------------------------------------------------------
@@ -599,5 +605,119 @@ class ProtectorNetOptionsFlow(config_entries.OptionsFlow):
                     {"collapsed": False},
                 ),
                 vol.Optional(KEY_AUTO_ADD_NEW_DOORS, default=default_auto_add): bool,
+            }),
+        )
+
+
+    # ------------------------------------------------------------------
+    # Panel I/O (0.2.9): enable, auto-add, and which Aux I/O to track
+    # ------------------------------------------------------------------
+    def _io_manager(self):
+        return (self.hass.data.get(DOMAIN, {}).get(self.entry.entry_id) or {}).get(KEY_IO_MANAGER)
+
+    @staticmethod
+    def _io_label(mgr, key: str) -> str:
+        it = mgr.items.get(key) or {}
+        panel = (mgr.panels.get(it.get("panel_id")) or {}).get("name", "?")
+        kind = "input" if key.startswith("in:") else "output"
+        return f"{panel} · {it.get('name', key)} ({kind})"
+
+    async def async_step_panel_io(self, user_input=None):
+        from .panel_io import is_named
+
+        mgr = self._io_manager()
+        if mgr is None:
+            return self.async_abort(reason="not_loaded")
+        await mgr.async_sync(force=True)
+        keys = sorted(mgr.items, key=lambda k: self._io_label(mgr, k).lower())
+        choices = {k: self._io_label(mgr, k) for k in keys}
+
+        if user_input is not None:
+            enabled = bool(user_input.get(KEY_IO_ENABLED, False))
+            new_options = dict(self.entry.options)
+            if not enabled and new_options.get(KEY_MANAGED_IO):
+                # Turning the feature off puts HA-managed I/O back first.
+                summary = await mgr.async_reconcile_managed([], [])
+                new_options[KEY_MANAGED_IO] = summary.get("managed_io", {})
+            new_options[KEY_IO_ENABLED] = enabled
+            new_options[KEY_IO_AUTO_ADD] = bool(user_input.get(KEY_IO_AUTO_ADD, True))
+            new_options[KEY_IO_SELECTED] = [k for k in user_input.get(KEY_IO_SELECTED, []) if k in choices]
+            await mgr.async_selection_saved(keys)
+            return self.async_create_entry(title="", data=new_options)
+
+        if self.entry.options.get(KEY_IO_SELECTED) is not None or mgr.selected_keys():
+            default_sel = [k for k in keys if k in mgr.selected_keys()]
+        else:
+            default_sel = [k for k in keys if is_named(mgr.items[k]["name"])]
+
+        return self.async_show_form(
+            step_id="panel_io",
+            data_schema=vol.Schema({
+                vol.Optional(KEY_IO_ENABLED, default=bool(self.entry.options.get(KEY_IO_ENABLED, False))): bool,
+                vol.Optional(KEY_IO_AUTO_ADD, default=bool(self.entry.options.get(KEY_IO_AUTO_ADD, True))): bool,
+                vol.Optional(KEY_IO_SELECTED, default=default_sel): cv.multi_select(choices),
+            }),
+            description_placeholders={"count": str(len(keys))},
+        )
+
+    # ------------------------------------------------------------------
+    # I/O Time Zones (0.2.9): HA-managed schedules for tracked I/O
+    # ------------------------------------------------------------------
+    async def async_step_io_time_zones(self, user_input=None):
+        mgr = self._io_manager()
+        if mgr is None or not mgr.enabled:
+            return self.async_abort(reason="io_disabled")
+        await mgr.async_sync()
+        managed_now = mgr.managed
+        keys = sorted(
+            (k for k in mgr.tracked_keys() if k in mgr.items and mgr.schedule_supported(k)),
+            key=lambda k: self._io_label(mgr, k).lower(),
+        )
+        keys += [k for k in managed_now if k not in keys]  # keep managed ones visible
+        choices = {}
+        for k in keys:
+            info = managed_now.get(k) or {}
+            tag = " — active (HA-managed)" if info.get("active") else (" — created (not active)" if info else "")
+            choices[k] = (self._io_label(mgr, k) if k in mgr.items else k) + tag
+
+        if user_input is not None:
+            msec = user_input.get("managed_io_section") or {}
+            asec = user_input.get("active_io_section") or {}
+            cur_managed = list(managed_now)
+            cur_active = [k for k, v in managed_now.items() if v.get("active")]
+            desired_managed = list(msec.get("managed_io_select", [])) if msec.get("apply_managed_io") else cur_managed
+            desired_active = list(asec.get("active_io_select", [])) if asec.get("apply_active_io") else cur_active
+            new_options = dict(self.entry.options)
+            if msec.get("apply_managed_io") or asec.get("apply_active_io"):
+                summary = await mgr.async_reconcile_managed(desired_managed, desired_active)
+                _LOGGER.info(
+                    "[%s] I/O schedule reconcile: provisioned=%s activated=%s deactivated=%s "
+                    "unprovisioned=%s failed=%s", self.entry.entry_id,
+                    summary.get("provisioned"), summary.get("activated"), summary.get("deactivated"),
+                    summary.get("unprovisioned"), summary.get("failed"),
+                )
+                new_options[KEY_MANAGED_IO] = summary.get("managed_io", {})
+            return self.async_create_entry(title="", data=new_options)
+
+        return self.async_show_form(
+            step_id="io_time_zones",
+            data_schema=vol.Schema({
+                vol.Required("managed_io_section"): section(
+                    vol.Schema({
+                        vol.Optional("apply_managed_io", default=False): bool,
+                        vol.Optional("managed_io_select", default=list(managed_now)):
+                            cv.multi_select(choices),
+                    }),
+                    {"collapsed": False},
+                ),
+                vol.Required("active_io_section"): section(
+                    vol.Schema({
+                        vol.Optional("apply_active_io", default=False): bool,
+                        vol.Optional("active_io_select",
+                                     default=[k for k, v in managed_now.items() if v.get("active")]):
+                            cv.multi_select(choices),
+                    }),
+                    {"collapsed": False},
+                ),
             }),
         )

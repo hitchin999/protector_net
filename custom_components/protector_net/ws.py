@@ -54,6 +54,9 @@ try:
         DEFAULT_HELD_OPEN_THRESHOLD_MS,
         SIGNAL_HUB_CONNECTED,
         SIGNAL_PANEL_STARTED,
+        SIGNAL_IO_FRAME,
+        SIGNAL_PANEL_STATE,
+        KEY_IO_MANAGER,
     )
 except Exception:
     from .const import DOMAIN
@@ -66,6 +69,9 @@ except Exception:
     KEY_LAST_DOOR_STATUS = "last_door_status"
     KEY_DOOR_HELD_OPEN_THRESHOLDS = "door_held_open_thresholds"
     DEFAULT_HELD_OPEN_THRESHOLD_MS = 30000
+    SIGNAL_IO_FRAME = f"{DOMAIN}_io_frame"
+    SIGNAL_PANEL_STATE = f"{DOMAIN}_panel_state"
+    KEY_IO_MANAGER = "io_manager"
 
 _LOGGER = logging.getLogger(f"{DOMAIN}.ws")
 
@@ -326,6 +332,12 @@ class SignalRClient:
         _LOGGER.debug(
             "[%s] Panel status: %s (id=%s) -> %s", self.entry_id, panel_name, panel_id, state
         )
+        # Panel I/O entities go unavailable while their panel is offline.
+        async_dispatcher_send(
+            self.hass,
+            f"{SIGNAL_PANEL_STATE}_{self.entry_id}",
+            {"panel_id": panel_id, "panel_name": panel_name, "state": state},
+        )
 
         if not state.startswith("STARTED"):
             return
@@ -478,7 +490,28 @@ class SignalRClient:
             root = str(sid).split("::", 1)[0]
             if root:
                 ctrls.add(root)
+        # Panels with tracked panel I/O (some have no doors in this partition).
+        mgr = (self.hass.data.get(DOMAIN, {}).get(self.entry_id) or {}).get(KEY_IO_MANAGER)
+        if mgr is not None:
+            try:
+                ctrls |= mgr.subscription_macs()
+            except Exception:
+                pass
         return sorted(ctrls)
+
+    async def async_ensure_subscribed(self, macs: list[str]) -> None:
+        """Subscribe to extra panels on the live connection (panel I/O found
+        after connect). No-op when they're already subscribed or we're not
+        connected — the next connect includes them via _panels_from_map."""
+        missing = [m for m in macs if m and m not in self._subscribed_panels]
+        ws = self._ws
+        if not missing or ws is None or getattr(ws, "closed", True) or self.phase != "running":
+            return
+        full = sorted(set(self._subscribed_panels) | set(missing))
+        self._subscribe_seq = getattr(self, "_subscribe_seq", 100) + 1
+        await self._send_invocation(ws, "subscribeToStatus", [full], str(self._subscribe_seq))
+        self._subscribed_panels = full
+        _LOGGER.debug("[%s] Subscribed to extra panels for panel I/O: %s", self.entry_id, missing)
 
     async def _negotiate(self, session: ClientSession, base: str, cookie: str) -> tuple[str, str]:
         """Negotiate a SignalR connection token; re-auth on 401.
@@ -1207,6 +1240,13 @@ class SignalRClient:
                     else:
                         continue
 
+                    # Panel I/O (Aux inputs) — independent of door contacts.
+                    async_dispatcher_send(
+                        self.hass, f"{SIGNAL_IO_FRAME}_{self.entry_id}",
+                        {"source": "status", "mac": mac, "kind": "in",
+                         "index": input_idx, "value": int(enabled)},
+                    )
+
                     # Cache the raw value in case the binary_sensor entity is
                     # added after this frame (e.g., entity restart, options
                     # reload). It'll read this on async_added_to_hass.
@@ -1235,6 +1275,22 @@ class SignalRClient:
                             "is_inverted": bool(info.get("is_inverted")),
                         },
                     )
+                elif stype == "Output":
+                    # Panel I/O (Aux outputs): "<MAC>::Output::<idx>", status int.
+                    self.non_door_events_seen += 1
+                    self._push_hub_state()
+                    parts = str(sid or "").split("::", 2)
+                    if len(parts) == 3 and parts[1] == "Output":
+                        try:
+                            out_idx = int(parts[2])
+                            out_val = int(st.get("status"))
+                        except (TypeError, ValueError):
+                            continue
+                        async_dispatcher_send(
+                            self.hass, f"{SIGNAL_IO_FRAME}_{self.entry_id}",
+                            {"source": "status", "mac": parts[0], "kind": "out",
+                             "index": out_idx, "value": out_val},
+                        )
                 else:
                     self.non_door_events_seen += 1
                     self._push_hub_state()
@@ -1278,6 +1334,16 @@ class SignalRClient:
                         except (TypeError, ValueError):
                             # weird PartitionId -> fall through to door-id check
                             pass
+
+                    if note.get("SourceType") in ("Input", "Output"):
+                        async_dispatcher_send(
+                            self.hass, f"{SIGNAL_IO_FRAME}_{self.entry_id}",
+                            {"source": "notification",
+                             "source_type": note.get("SourceType"),
+                             "source_id": note.get("SourceId"),
+                             "state": note.get("StateValues"),
+                             "type": ntype},
+                        )
 
                     did = self._door_id_from_notification(note)
 

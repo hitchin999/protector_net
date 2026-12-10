@@ -28,7 +28,11 @@
         "title": "Door Entities (Optional)",
         "description": "⚠️ These legacy button entities are optional and only needed for backwards compatibility. You can leave this empty — the new Override switch/selects provide the same functionality. Pulse Unlock is always added automatically.",
         "data": {
-          "entities": "Select What Door Entities to Enable (Leave Empty If Not Needed)"
+          "entities": "Select What Door Entities to Enable (Leave Empty If Not Needed)",
+          "io_enabled": "Enable panel I/O (Aux inputs and outputs)"
+        },
+        "data_description": {
+          "io_enabled": "Adds a read-only sensor for each named Aux input and Aux output, plus services to control them. Choose exactly which ones later under Configure → Panel I/O."
         }
       },
       "reconfigure": {
@@ -65,7 +69,9 @@
         "title": "Protector.Net Options",
         "menu_options": {
           "basic_settings": "Basic Settings",
-          "door_time_zones": "Door Time Zones (HA-controlled schedules)"
+          "door_time_zones": "Door Time Zones (HA-controlled schedules)",
+          "panel_io": "Panel I/O (Aux inputs and outputs)",
+          "io_time_zones": "I/O Time Zones (HA-controlled schedules)"
         }
       },
       "basic_settings": {
@@ -118,7 +124,46 @@
             }
           }
         }
+      },
+      "panel_io": {
+        "title": "Panel I/O",
+        "description": "Aux inputs and Aux outputs found on this partition's panels: {count}. Each ticked one becomes a read-only sensor under its panel device; control them with the Override I/O, Resume I/O and Set I/O Schedule Mode actions. Door strikes, openers, exit buttons and door contacts are not listed — the door controls cover them.\n\nNamed I/O are ticked by default; I/O still on Hartmann's default name (like \"Input 1-3\") are listed but unticked.",
+        "data": {
+          "io_enabled": "Enable panel I/O",
+          "io_auto_add": "Auto-add newly enabled, named I/O",
+          "io_selected": "I/O to track"
+        },
+        "data_description": {
+          "io_enabled": "Turning this off removes the I/O sensors and puts any HA-managed I/O back on its original schedule.",
+          "io_auto_add": "When an I/O is set to Aux in Hartmann later (or a panel or expansion board is added), it is added automatically if it has a name. Unnamed ones only appear here, unticked. I/O you untick here are never re-added."
+        }
+      },
+      "io_time_zones": {
+        "title": "I/O Time Zones",
+        "description": "Same as Door Time Zones, for tracked panel I/O. HA creates an Input or Output Time Zone in Hartmann (named like 'HA[abc1234] Gate Up') and, when activated, points the I/O at it. Then the Set I/O Schedule Mode action switches it On/Off (outputs) or Allowed/Not Allowed (inputs) for the whole week, and it survives panel reboots.\n\nOnly I/O on panels with a schedule field are listed: POE-TDM and older door panels support overrides but not managed schedules.\n\nHartmann saves a panel's I/O settings as a whole. HA changes only the one schedule, reads the panel back to verify, and restores the previous settings if anything else changed.\n\nNothing happens unless an 'Apply' box is ticked.",
+        "sections": {
+          "managed_io_section": {
+            "name": "Create I/O Time Zones",
+            "description": "I/O that get an HA-created schedule. Creating it alone changes nothing; the I/O keeps its current schedule until activated below. Unticking (with Apply) puts the original schedule back and deletes the HA one.",
+            "data": {
+              "apply_managed_io": "Apply changes to managed I/O on submit",
+              "managed_io_select": "Pick I/O"
+            }
+          },
+          "active_io_section": {
+            "name": "Activate I/O Time Zones (switch to HA schedules now)",
+            "description": "Subset of the above that follow the HA schedule right now. Outputs start in their current state; inputs start Allowed.",
+            "data": {
+              "apply_active_io": "Apply changes to active I/O on submit",
+              "active_io_select": "Pick I/O"
+            }
+          }
+        }
       }
+    },
+    "abort": {
+      "io_disabled": "Enable panel I/O first (Configure → Panel I/O).",
+      "not_loaded": "The integration isn't loaded. Reload it and try again."
     }
   },
   "services": {

@@ -170,6 +170,10 @@ async def async_setup_entry(
         label="binary_sensor",
     )
 
+    # Panel I/O (opt-in): Aux inputs / Aux outputs, one entity per tracked I/O.
+    from .panel_io import async_setup_platform_entities
+    await async_setup_platform_entities(hass, entry, async_add_entities)
+
 
 class ProtectorDoorContactSensor(BinarySensorEntity, RestoreEntity):
     """Door open/closed contact for one Hartmann door.

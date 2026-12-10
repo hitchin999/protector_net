@@ -10,7 +10,92 @@ This custom integration controls **Hartmann Controls Protector.Net _and_ Odyssey
 
 ---
 
-## What's new in 0.2.8
+## What's new in 0.2.9
+
+### New: panel I/O (Aux inputs and Aux outputs)
+
+Hartmann panels and their I/O expansion boards have inputs and outputs beyond the door hardware — mag holders, reader buzzers, sirens, gate up/down relays, Aux inputs with their own actions. They're now available in Home Assistant. **Off by default; nothing changes until you enable it.**
+
+* **What's included:** only **Aux inputs** and **Aux outputs** — the same set Hartmann's own *Override Inputs* / *Override Outputs* menus offer. Door strikes, openers, exit buttons and door contacts are left out; the door controls already cover them (door contacts are each door's open/closed sensor).
+* **Entities:** one **read-only** `binary_sensor` per I/O, under a new device per panel. Outputs are on while active; inputs are on while active. Control is through actions only, on purpose — a stray "turn off all switches" must never drop a mag holder or fire a siren. Make a dashboard button that calls the action if you want one.
+* **Turning it on:** new installs get an **Enable panel I/O** checkbox. Existing installs: **Configure → Panel I/O**. Named I/O are ticked by default; I/O still on Hartmann's default name (like "Input 1-3") are listed but unticked.
+* **Kept in sync every 15 minutes:** renames (the entity ID stays), the associated door and the schedule update in place. I/O switched to Aux later — or on a new panel or expansion board — are **added automatically if they have a name** (can be turned off). An I/O that is disabled or stops being Aux in Hartmann has its entity removed after two checks in a row. An offline panel or server only makes entities unavailable; it never removes anything.
+
+| Attribute | Meaning |
+|-----------|---------|
+| `io_type` | `input` or `output` |
+| `panel`, `panel_mac`, `index_on_panel`, `hartmann_id` | Where it is in Hartmann |
+| `function` | Hartmann function (`Aux_In` / `Aux_Out`) |
+| `associated_door`, `associated_door_entity` | Hartmann's *Associated Door*, and that door's open/closed entity |
+| `schedule` | The Input / Output Time Zone it follows |
+| `ha_managed_schedule`, `ha_schedule_mode` | Whether it's on an HA-managed schedule, and its mode |
+| `override`, `override_ends` | Active HA override (`on` / `off`) and when it ends |
+| `allowed`, `allowed_source` | Inputs only — see below |
+
+**`allowed` on inputs.** Odyssey reports it directly. Protector.Net has no API for it, so HA works it out: an active HA override decides it, otherwise the input's Hartmann schedule at the current time, otherwise (no schedule) allowed. `allowed_source` says which (`ha_override`, `schedule`, `no_schedule`, `hartmann`). On Protector.Net, overrides made in Hartmann and holidays are not visible to this calculation.
+
+#### Actions
+
+| Action | What it does |
+|--------|--------------|
+| `override_io` | **On**, **Off** or **Toggle** for one or many I/O. On/Off = Activate/Deactivate for outputs, Allowed/Not Allowed for inputs. Toggle is outputs only. Optional end: `duration` (seconds work, e.g. a gate relay), `until`, or `stop_at` + `stop_day`. |
+| `resume_io` | End the override; back to the schedule. Outputs can return to their last state instead (`resume_to: last_state`). |
+| `set_io_schedule_mode` | Permanent On/Off (outputs) or Allowed/Not Allowed (inputs) for **HA-managed** I/O — survives panel reboots. |
+
+```yaml
+# Pulse the gate-up relay for 2 seconds
+action: protector_net.override_io
+data:
+  io_entity: binary_sensor.panel_2_gate_up
+  mode: "on"
+  duration: { seconds: 2 }
+
+# Block an Aux input until resumed
+action: protector_net.override_io
+data:
+  io_entity: binary_sensor.panel_1_side_exit_input
+  mode: "off"
+```
+
+Every action re-reads the panel first and refuses an I/O that is no longer Aux in Hartmann, so an output remapped to a door strike can't be fired by an old automation.
+
+**Overrides and panel reboots.** Like doors, an override lives in panel RAM. HA remembers it and puts it back when the panel reports a restart (on by default for I/O). HA's timers end timed overrides; a timer that ran out while HA was down resumes as soon as HA is back. Overrides made in Hartmann are left alone — with one rule while an HA override is active: if someone changes an **output** in Hartmann during an HA timed override, HA sees it and does not resume at the end. On Protector.Net, inputs can't be checked that way and are resumed.
+
+#### I/O Time Zones (HA-controlled schedules)
+
+**Configure → I/O Time Zones** works like Door Time Zones: HA creates an Input / Output Time Zone in Hartmann (named `HA[xxxxxxxx] <name>`) and, when activated, points the I/O at it. From then on `set_io_schedule_mode` rewrites that schedule. Unticking puts the original schedule back and deletes HA's; removing the integration does the same for all of them. Outputs start in their current state; inputs start Allowed.
+
+Hartmann saves a panel's I/O settings as a whole, not one I/O at a time. HA changes only the one schedule, reads the panel back, and if anything else changed it restores the panel's previous settings and reports a failure.
+
+#### Limits
+
+* **POE-TDM and older door panels** use Hartmann's older I/O format, which has no schedule field: their I/O get sensors and overrides, but not HA-managed schedules.
+* **Elevator panels** have no I/O.
+* **`allowed`** is calculated on Protector.Net (see above).
+
+### New: holidays (contributed)
+
+Merged from a community build so it survives updates. Create a Hartmann holiday from an automation, with each **User Holiday Group** checked and given its own time zone — Hartmann then follows those zones on that date.
+
+| Action | What it does |
+|--------|--------------|
+| `create_holiday` | One holiday for a date, with a checkbox + time zone per User Holiday Group. Skips an existing holiday with the same name and date. |
+| `delete_holiday` | By `holiday_id`, or by `name` + `date`. |
+| `get_holiday_options` | Reload the group and time-zone lists (they also refresh every 15 minutes). |
+
+Groups and time zones are limited to the integration's own partition, and both create and delete push to the panels right away (`update_panels: false` to skip). Automations made with the community build keep working.
+
+### Fix: duplicate "HA Door Log" action plans
+
+A failed action-plan lookup looked the same as "no plan exists", so the integration created another **HA Door Log** plan (or another "(Home Assistant)" plan copy) each time — and every websocket reconnect re-ran it. One site had 52 in a single partition. Fixed, and a half-created plan is now completed instead of duplicated.
+
+The duplicates already created are **removed automatically once**, on the first start after updating, each entry in its own partition. Only exact copies of what the integration creates (or empty shells) are deleted; never the plan in use, never one an action trigger or another plan uses, never anything with different contents. Each deletion is logged. To run it again: `protector_net.cleanup_duplicate_plans` (previews by default; set `preview: false` to delete).
+
+**Existing setups: no changes needed — just update.**
+
+---
+
+## New in 0.2.8
 
 ### New: relative times for temp codes, OTR schedules and overrides
 
@@ -398,6 +483,28 @@ This reads each door's assignment from the **server** (its `DoorTimeZoneId` reso
 | `set_door_schedule_mode` | Set an **HA-managed** door's schedule mode (Lockdown / Card / Pin / Card or Pin / Card and Pin / Unlock / First Credential In / Dual) for the whole week, 24/7. Persists across panel reboots. Door must first be added under **Options → Door Time Zones**. |
 | `update_panels` | Push current configuration to all connected panels immediately. |
 
+### Panel I/O
+
+| Service | Description |
+|---------|-------------|
+| `override_io` | On / Off / Toggle for Aux outputs and Aux inputs, with an optional end (`duration`, `until`, `stop_at`). |
+| `resume_io` | End an I/O override (back to schedule, or last state for outputs). |
+| `set_io_schedule_mode` | Permanent On/Off or Allowed/Not Allowed for HA-managed I/O. |
+
+### Holidays
+
+| Service | Description |
+|---------|-------------|
+| `create_holiday` | Create a dated holiday with a time zone per User Holiday Group. |
+| `delete_holiday` | Delete a holiday by ID, or by name and date. |
+| `get_holiday_options` | Reload the group / time-zone choices. |
+
+### Maintenance
+
+| Service | Description |
+|---------|-------------|
+| `cleanup_duplicate_plans` | Remove duplicate "HA Door Log" / "(Home Assistant)" action plans (preview by default). |
+
 All services accept **multiple doors** via the device picker.
 
 Rapid `set_door_schedule_mode` calls coalesce into a **single** Update Panels push, fired after a short quiet window once every Door Time Zone write in the burst has committed — so no door's change can be lost to a competing push. The window defaults to 2.5 s (`UPDATE_PANELS_DEBOUNCE_SECONDS` in `const.py`); a couple of seconds of latency on a scheduled push is invisible in practice. `override_door` / `resume_door` send direct panel commands and are not affected.
@@ -505,6 +612,15 @@ Lock/Unlock **status** messages don’t flip the “by” state (that’s what *
 
 ## Troubleshooting
 
+* **Dozens of "HA Door Log" action plans in Hartmann**
+  Update to **0.2.9**. A failed lookup made the integration create another one on every reconnect. 0.2.9 fixes that and removes the duplicates once, automatically, on the first start; `cleanup_duplicate_plans` runs it again.
+
+* **A panel I/O entity is unavailable**
+  Its panel is offline (see **Panels Online** on the hub). It comes back when the panel reconnects.
+
+* **Can't add an I/O under I/O Time Zones**
+  It's on a POE-TDM or older door panel, which have no schedule field in Hartmann's API. Overrides still work.
+
 * **Door entities stuck "unavailable" after a Hartmann outage (automations stopped), fixed only by reloading**
   Update to **0.2.7**. If the integration (re)started while the server was down — e.g. an HA restart or reload during a Hartmann reboot — the door platforms came up empty and the door entities stayed unavailable even after the server returned, because a websocket reconnect can only refresh entities that already exist. The integration now rebuilds the missing door entities automatically on the next successful reconnect.
 
@@ -535,6 +651,11 @@ Lock/Unlock **status** messages don’t flip the “by” state (that’s what *
 ---
 
 ## Changelog
+
+### 0.2.9
+* New: **Panel I/O** — opt-in read-only sensors for Aux inputs and Aux outputs under per-panel devices, with `override_io`, `resume_io` and `set_io_schedule_mode`, overrides restored after a panel restart, HA-side timers, and **I/O Time Zones** (HA-managed Input / Output Time Zones). Synced every 15 minutes; named I/O added automatically.
+* New: **Holidays** — `create_holiday`, `delete_holiday`, `get_holiday_options` (merged community build; partition-scoped, pushes to panels, delete by name + date).
+* Fix: **Duplicate "HA Door Log" / "(Home Assistant)" action plans** created after failed lookups; existing duplicates removed once automatically, plus `cleanup_duplicate_plans`.
 
 ### 0.2.8
 * New: **Relative times** — `create_temp_code`, `update_temp_code`, `create_otr_schedule` and `override_door` accept `start_delay`, `duration`, and `stop_at` + `stop_day` alongside the exact date/time fields, so automations don't need hard-coded dates. `create_otr_schedule` start is now optional (defaults to now). Existing automations unaffected.

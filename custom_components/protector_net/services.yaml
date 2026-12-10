@@ -587,3 +587,238 @@ set_door_schedule_mode:
               value: "UnlockWithFirstCardIn"
             - label: "Dual"
               value: "DualCard"
+
+create_holiday:
+  name: Create Holiday
+  description: Create one dated holiday. Check each User Holiday Group and choose its Allow Time Zone in this action. Named rows load after startup; run Get Holiday Options and reload the browser if missing.
+  fields:
+    name:
+      name: Holiday Name
+      required: true
+      selector:
+        text:
+    date:
+      name: Date
+      required: true
+      selector:
+        date:
+    user_groups:
+      name: User Groups and Time Zones
+      description: 'Legacy alternative: list of {Id: group ID, TimeZoneId: time zone ID}. Leave empty when using group checkboxes.'
+      selector:
+        object:
+    user_group_ids:
+      name: User Holiday Groups sharing a Time Zone
+      selector:
+        object:
+    time_zone_id:
+      name: Allow Time Zone
+      selector:
+        number:
+          min: 1
+          mode: box
+    user_group_id:
+      name: Legacy User Holiday Group ID
+      selector:
+        number:
+          min: 1
+          mode: box
+    prevent_duplicates:
+      name: Prevent Duplicates
+      default: true
+      selector:
+        boolean:
+    update_panels:
+      name: Update Panels
+      description: Push the holiday to the panels right away.
+      default: true
+      selector:
+        boolean:
+    config_entry_id:
+      name: Protector.Net Instance
+      selector:
+        config_entry:
+          integration: protector_net
+
+delete_holiday:
+  name: Delete Holiday
+  description: Delete one holiday, by Holiday ID or by name and date.
+  fields:
+    holiday_id:
+      name: Holiday ID
+      required: false
+      selector:
+        number:
+          min: 1
+          mode: box
+    name:
+      name: Holiday Name
+      description: With Date, instead of Holiday ID.
+      required: false
+      selector:
+        text:
+    date:
+      name: Date
+      required: false
+      selector:
+        date:
+    update_panels:
+      name: Update Panels
+      description: Push the change to the panels right away.
+      default: true
+      selector:
+        boolean:
+    config_entry_id:
+      name: Protector.Net Instance
+      selector:
+        config_entry:
+          integration: protector_net
+
+get_holiday_options:
+  name: Get Holiday Options
+  description: Read all User Holiday Groups and User Time Zones, and refresh the action editor dropdowns. No server changes are made.
+  fields:
+    config_entry_id:
+      name: Protector.Net Instance
+      selector:
+        config_entry:
+          integration: protector_net
+
+override_io:
+  name: Override I/O
+  description: >-
+    Temporarily override panel I/O (Aux outputs and Aux inputs). On/Off means
+    Activate/Deactivate for outputs and Allowed/Not Allowed for inputs. Toggle
+    is for outputs only. With an end time, HA resumes the I/O when it's up.
+    If the panel restarts during the override, HA puts it back.
+  fields:
+    io_entity:
+      name: I/O
+      description: Panel I/O sensors (one per Aux input / Aux output, under the panel device).
+      required: true
+      selector:
+        entity:
+          multiple: true
+          filter:
+            - integration: protector_net
+              domain: binary_sensor
+    mode:
+      name: Mode
+      required: true
+      default: "on"
+      selector:
+        select:
+          options:
+            - label: "On (output active / input allowed)"
+              value: "on"
+            - label: "Off (output inactive / input not allowed)"
+              value: "off"
+            - label: "Toggle (outputs only)"
+              value: "toggle"
+    duration:
+      name: Duration
+      description: Override for this long, then resume (seconds supported). Use this OR Until OR Stop At. Leave all empty for "until resumed".
+      required: false
+      selector:
+        duration:
+    until:
+      name: Until
+      description: Override until this exact date/time, then resume.
+      required: false
+      example: "2026-12-24T18:00:00"
+      selector:
+        datetime:
+    stop_at:
+      name: Stop At (time of day)
+      description: Override until this time of day (see Stop Day), then resume.
+      required: false
+      example: "18:00:00"
+      selector:
+        time:
+    stop_day:
+      name: Stop Day
+      required: false
+      default: "auto"
+      selector:
+        select:
+          options:
+            - label: "Auto (next occurrence)"
+              value: "auto"
+            - label: "Today"
+              value: "today"
+            - label: "Tomorrow"
+              value: "tomorrow"
+
+resume_io:
+  name: Resume I/O
+  description: End an override on panel I/O and return it to its schedule.
+  fields:
+    io_entity:
+      name: I/O
+      required: true
+      selector:
+        entity:
+          multiple: true
+          filter:
+            - integration: protector_net
+              domain: binary_sensor
+    resume_to:
+      name: Resume To
+      description: Outputs only — "Last state" returns the output to the state it had before the override. Inputs always return to their schedule.
+      required: false
+      default: "schedule"
+      selector:
+        select:
+          options:
+            - label: "Schedule"
+              value: "schedule"
+            - label: "Last state (outputs)"
+              value: "last_state"
+
+set_io_schedule_mode:
+  name: Set I/O Schedule Mode (HA-managed)
+  description: >-
+    Rewrite the HA-managed schedule of panel I/O for the whole week: On/Off for
+    outputs, Allowed/Not Allowed for inputs. Unlike Override I/O this is the
+    I/O's actual schedule in Hartmann, so it survives panel reboots. The I/O
+    must first be added under Configure → I/O Time Zones.
+  fields:
+    io_entity:
+      name: I/O
+      required: true
+      selector:
+        entity:
+          multiple: true
+          filter:
+            - integration: protector_net
+              domain: binary_sensor
+    mode:
+      name: Mode
+      required: true
+      selector:
+        select:
+          options:
+            - label: "On (output on / input allowed)"
+              value: "on"
+            - label: "Off (output off / input not allowed)"
+              value: "off"
+
+cleanup_duplicate_plans:
+  name: Clean Up Duplicate Action Plans
+  description: >-
+    Remove duplicate "HA Door Log" and "(Home Assistant)" action plans that an
+    older version created. Runs once automatically after updating to 0.2.9;
+    use this to run it again. Previews by default — nothing is deleted unless
+    Preview is off.
+  fields:
+    preview:
+      name: Preview only
+      default: true
+      selector:
+        boolean:
+    config_entry_id:
+      name: Protector.Net Instance
+      description: Leave empty for all loaded instances.
+      selector:
+        config_entry:
+          integration: protector_net

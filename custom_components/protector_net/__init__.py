@@ -24,6 +24,9 @@ from .const import (
     SIGNAL_HUB_CONNECTED,
     SIGNAL_PANEL_STARTED,
     KEY_OVERRIDE_INTENT,
+    KEY_IO_MANAGER,
+    KEY_MANAGED_IO,
+    IO_SYNC_MINUTES,
 )
 from .ws import SignalRClient
 from . import api
@@ -32,6 +35,7 @@ from .compat import (
     async_get_device_by_identifier,
 )
 from .override_intent import OverrideIntentStore
+from .panel_io import IOManager
 from .services import async_setup_services, async_unload_services
 
 _LOGGER = logging.getLogger(DOMAIN)
@@ -40,6 +44,13 @@ _LOGGER = logging.getLogger(DOMAIN)
 # Renames are an admin event, not a hot path — hourly is invisible load-wise
 # and means HA never lags more than an hour behind a Hartmann rename.
 NAME_SYNC_INTERVAL = timedelta(hours=1)
+
+# Panel I/O + holiday-choices sync (renames, function changes, new I/O).
+IO_SYNC_INTERVAL = timedelta(minutes=IO_SYNC_MINUTES)
+
+# Delay before the one-time duplicate action plan cleanup, so the button
+# platform has resolved the HA Door Log plan in use first.
+PLAN_CLEANUP_DELAY = 90
 
 # Platforms we expose
 # (Old per-action buttons are going away except Pulse Unlock; new controls live in select/number/switch.)
@@ -308,12 +319,33 @@ async def _sync_names_from_hartmann(
         _LOGGER.debug("[%s] held-open thresholds refresh skipped: %s", entry_id, e)
 
 
+async def _sync_io_and_holidays(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """15-minute sync: panel I/O discovery + holiday choices. Never raises."""
+    mgr = (hass.data.get(DOMAIN, {}).get(entry.entry_id) or {}).get(KEY_IO_MANAGER)
+    if mgr is not None:
+        try:
+            await mgr.async_sync()
+        except Exception as e:
+            _LOGGER.debug("[%s] Panel I/O sync failed: %s", entry.entry_id, e)
+    try:
+        from . import holidays
+        await holidays.refresh(hass, entry.entry_id)
+    except Exception:
+        pass  # holiday choices are optional; Get Holiday Options retries
+
+
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Set up the integration (domain) once."""
     hass.data.setdefault(DOMAIN, {})
     
     # Register services (only once per domain)
     await async_setup_services(hass)
+
+    # 0.2.9: panel I/O, duplicate-plan cleanup and holiday services.
+    from . import panel_io, plan_cleanup, holidays
+    await panel_io.async_setup_services(hass)
+    await plan_cleanup.async_setup_services(hass)
+    await holidays.setup(hass)
     
     _LOGGER.debug("async_setup for %s initialized", DOMAIN)
     return True
@@ -416,6 +448,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await intent.async_load()
     hass.data[DOMAIN][entry.entry_id][KEY_OVERRIDE_INTENT] = intent
 
+    # Panel I/O (opt-in). Created always so its store is loaded; it does
+    # nothing unless the feature is enabled in options.
+    io_mgr = IOManager(hass, entry)
+    await io_mgr.async_load()
+    hass.data[DOMAIN][entry.entry_id][KEY_IO_MANAGER] = io_mgr
+
     async def _on_panel_started(payload: dict[str, Any] | None = None) -> None:
         info = payload or {}
         await intent.async_reconcile(
@@ -502,6 +540,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             hass, entry, partition_name, base_url
         )
 
+        io_mgr.async_start()
+
         # Now set up platforms (these return quickly; our platforms offload I/O)
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
         _LOGGER.debug("[%s] Platforms set up: %s", entry.entry_id, ", ".join(PLATFORMS))
@@ -530,7 +570,22 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             # Now do the actual heavy work: name sync + contact map build.
             await _sync_names_from_hartmann(hass, entry, allow_state_changes=False)
 
+            # Panel I/O discovery and holiday choices.
+            await _sync_io_and_holidays(hass, entry)
+
+            # One-time cleanup of duplicate action plans (0.2.9).
+            await asyncio.sleep(PLAN_CLEANUP_DELAY)
+            from . import plan_cleanup
+            await plan_cleanup.auto_run_once(hass, entry)
+
         hass.async_create_task(_post_setup_sync())
+
+        async def _periodic_io_sync(_now) -> None:
+            await _sync_io_and_holidays(hass, entry)
+
+        entry.async_on_unload(
+            async_track_time_interval(hass, _periodic_io_sync, IO_SYNC_INTERVAL)
+        )
 
         # Schedule a recurring background sync so renames in Hartmann reach
         # HA without a manual reload. Cadence is intentionally low — names
@@ -579,6 +634,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Unload a single config entry cleanly."""
+    io_mgr = hass.data[DOMAIN].get(entry.entry_id, {}).get(KEY_IO_MANAGER)
+    if io_mgr is not None:
+        io_mgr.async_stop()
+
     # Stop the hub first (so WS closes immediately)
     hub: SignalRClient | None = hass.data[DOMAIN].get(entry.entry_id, {}).get("hub")
     if hub:
@@ -602,6 +661,11 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if unload_ok:
         hass.data[DOMAIN].pop(entry.entry_id, None)
         _LOGGER.debug("[%s] Entry data cleared", entry.entry_id)
+        try:
+            from . import holidays
+            holidays.describe(hass)  # drop this entry's holiday group rows
+        except Exception:
+            pass
     return unload_ok
 
 
@@ -631,6 +695,7 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
             "password":       entry.data["password"],
             "session_cookie": entry.data["session_cookie"],
             "partition_id":   entry.data["partition_id"],
+            "host":           entry.data["base_url"].split("://", 1)[-1],
         }
         transient = True
     else:
@@ -641,6 +706,20 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
         await managed_schedules.cleanup_all(hass, entry)
     except Exception as e:
         _LOGGER.warning("[%s] cleanup_all on remove failed: %s", entry.entry_id, e)
+
+    # Panel I/O: put HA-managed I/O back on their original schedules, delete
+    # the HA schedules, and drop the I/O store.
+    try:
+        io_mgr = IOManager(hass, entry)
+        await io_mgr.async_load()
+        if entry.options.get(KEY_MANAGED_IO):
+            await io_mgr.async_cleanup_managed()
+            await api.update_panels(hass, entry.entry_id)
+        await io_mgr.async_remove_store()
+        from . import plan_cleanup
+        await plan_cleanup.async_remove_store(hass, entry.entry_id)
+    except Exception as e:
+        _LOGGER.warning("[%s] Panel I/O cleanup on remove failed: %s", entry.entry_id, e)
     finally:
         if transient:
             hass.data[DOMAIN].pop(entry.entry_id, None)
@@ -667,8 +746,8 @@ def _options_diff_is_runtime_only(old: dict, new: dict) -> bool:
     for k in old:
         if old[k] == new[k]:
             continue
-        if k != "managed_doors":
-            return False  # something other than managed_doors changed
+        if k not in ("managed_doors", KEY_MANAGED_IO):
+            return False  # something other than managed_doors / managed_io changed
         # managed_doors changed: is the change limited to current_mode?
         old_md = old[k] or {}
         new_md = new[k] or {}

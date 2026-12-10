@@ -570,6 +570,12 @@ class ProtectorPanelsOnlineSensor(SensorEntity, RestoreEntity):
                 "ip":    meta.get("ip", ""),
             }
 
+        # Panel I/O entities use this to go unavailable with their panel.
+        from homeassistant.helpers.dispatcher import async_dispatcher_send as _send_sig
+        from .const import SIGNAL_PANELS_ONLINE
+        _send_sig(self.hass, f"{SIGNAL_PANELS_ONLINE}_{self._entry_id}",
+                  {"online": sorted(online_macs), "offline": sorted(offline_macs)})
+
         self._online  = sorted([_decorate(m) for m in online_macs],  key=lambda x: x["name"])
         self._offline = sorted([_decorate(m) for m in offline_macs], key=lambda x: x["name"])
         self._total = len(self._online) + len(self._offline)
