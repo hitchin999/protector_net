@@ -495,9 +495,25 @@ This reads each door's assignment from the **server** (its `DoorTimeZoneId` reso
 
 | Service | Description |
 |---------|-------------|
-| `create_holiday` | Create a dated holiday with a time zone per User Holiday Group. |
+| `create_holiday` | Create one dated holiday for user groups, door groups, or both. Choose a holiday time zone for each group. |
 | `delete_holiday` | Delete a holiday by ID, or by name and date. |
-| `get_holiday_options` | Reload the group / time-zone choices. |
+| `get_holiday_options` | Refresh user and door holiday groups and their respective time zones. |
+
+In **Create Holiday**, check the groups you want under **User Groups** and **Door Groups**. Each dropdown lists time zones for that group type. Leave all user groups unchecked to change a door schedule without assigning a user holiday.
+
+For YAML, use `get_holiday_options` to look up IDs. Pair `door_groups` with `door_time_zones` and `user_groups` with `time_zones`. The IDs below are examples.
+
+```yaml
+action: protector_net.create_holiday
+data:
+  name: "Example gate schedule"
+  date: "2030-01-01"
+  door_groups:
+    - Id: 10
+      TimeZoneId: 20
+```
+
+You can include `user_groups` in the same call. If one set of options fails to load, `get_holiday_options` returns `success: false`, `unavailable` and a warning alongside the available choices. Creation checks all selected groups and time zones before sending a single request. With duplicate prevention enabled, an existing holiday with the same name and date is skipped and its assignments stay unchanged.
 
 ### Maintenance
 

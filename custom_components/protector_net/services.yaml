@@ -590,7 +590,7 @@ set_door_schedule_mode:
 
 create_holiday:
   name: Create Holiday
-  description: Create one dated holiday. Check each User Holiday Group and choose its Allow Time Zone in this action. Named rows load after startup; run Get Holiday Options and reload the browser if missing.
+  description: Create one dated holiday. Select user groups, door groups, or both and choose a holiday time zone for each group. Named rows load after startup; run Get Holiday Options and reload the browser if missing.
   fields:
     name:
       name: Holiday Name
@@ -602,6 +602,11 @@ create_holiday:
       required: true
       selector:
         date:
+    door_groups:
+      name: Door Groups and Time Zones
+      description: 'YAML alternative: list of {Id: group ID, TimeZoneId: door holiday time zone ID}. Leave empty when using door checkboxes.'
+      selector:
+        object:
     user_groups:
       name: User Groups and Time Zones
       description: 'Legacy alternative: list of {Id: group ID, TimeZoneId: time zone ID}. Leave empty when using group checkboxes.'
@@ -676,7 +681,7 @@ delete_holiday:
 
 get_holiday_options:
   name: Get Holiday Options
-  description: Read all User Holiday Groups and User Time Zones, and refresh the action editor dropdowns. No server changes are made.
+  description: Read user and door holiday groups and their respective holiday time zones, and refresh the action editor dropdowns. No server changes are made.
   fields:
     config_entry_id:
       name: Protector.Net Instance
