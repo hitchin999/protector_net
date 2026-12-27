@@ -75,11 +75,11 @@ Hartmann saves a panel's I/O settings as a whole, not one I/O at a time. HA chan
 
 ### New: holidays (contributed)
 
-Merged from a community build so it survives updates. Create a Hartmann holiday from an automation, with each **User Holiday Group** checked and given its own time zone — Hartmann then follows those zones on that date.
+Merged from a community build so it survives updates. Create a Hartmann holiday from an automation, with each **User Holiday Group** and/or **Door Holiday Group** checked and given its own time zone — Hartmann then follows those zones on that date.
 
 | Action | What it does |
 |--------|--------------|
-| `create_holiday` | One holiday for a date, with a checkbox + time zone per User Holiday Group. Skips an existing holiday with the same name and date. |
+| `create_holiday` | One holiday for a date, with a checkbox + time zone per User Holiday Group and Door Holiday Group. Skips an existing holiday with the same name and date. |
 | `delete_holiday` | By `holiday_id`, or by `name` + `date`. |
 | `get_holiday_options` | Reload the group and time-zone lists (they also refresh every 15 minutes). |
 
@@ -501,6 +501,8 @@ This reads each door's assignment from the **server** (its `DoorTimeZoneId` reso
 
 In **Create Holiday**, check the groups you want under **User Groups** and **Door Groups**. Each dropdown lists time zones for that group type. Leave all user groups unchecked to change a door schedule without assigning a user holiday.
 
+> **Door holidays override HA-managed door schedules for that day.** A door in the selected Door Holiday Group follows the holiday time zone, so `set_door_schedule_mode` has no effect on it until the holiday is over. If Home Assistant runs your door schedules, handle holidays in your automations instead.
+
 For YAML, use `get_holiday_options` to look up IDs. Pair `door_groups` with `door_time_zones` and `user_groups` with `time_zones`. The IDs below are examples.
 
 ```yaml
@@ -670,7 +672,7 @@ Lock/Unlock **status** messages don’t flip the “by” state (that’s what *
 
 ### 0.2.9
 * New: **Panel I/O** — opt-in read-only sensors for Aux inputs and Aux outputs under per-panel devices, with `override_io`, `resume_io` and `set_io_schedule_mode`, overrides restored after a panel restart, HA-side timers, and **I/O Time Zones** (HA-managed Input / Output Time Zones). Synced every 15 minutes; named I/O added automatically.
-* New: **Holidays** — `create_holiday`, `delete_holiday`, `get_holiday_options` (merged community build; partition-scoped, pushes to panels, delete by name + date).
+* New: **Holidays** — `create_holiday`, `delete_holiday`, `get_holiday_options` for user and door holiday groups (merged community build; partition-scoped, pushes to panels, delete by name + date).
 * Fix: **Duplicate "HA Door Log" / "(Home Assistant)" action plans** created after failed lookups; existing duplicates removed once automatically, plus `cleanup_duplicate_plans`.
 
 ### 0.2.8

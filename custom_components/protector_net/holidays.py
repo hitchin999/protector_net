@@ -118,8 +118,11 @@ async def read_all(hass, entry_id, endpoint):
             if isinstance(total, int):
                 expected = total
         if not batch:
+            # An empty page is the end of the list. The total can be higher when
+            # the server filters rows by partition but counts every partition.
             if expected is not None and len(seen) < expected:
-                raise ValueError(f"Incomplete result for {endpoint}")
+                _LOGGER.debug("%s: read %s rows, server total is %s",
+                              endpoint, len(seen), expected)
             return rows
         for row in batch:
             if not isinstance(row, dict) or row.get("Id") is None:
